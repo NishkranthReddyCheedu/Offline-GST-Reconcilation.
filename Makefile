@@ -7,13 +7,13 @@ BIN    := $(VENV)/bin
 PY     := $(BIN)/python
 
 .DEFAULT_GOAL := help
-.PHONY: help setup system-deps venv install model db lock lint format test test-all \
-        offline-test coverage clean
+.PHONY: help setup system-deps venv install model db matcher lock lint format \
+        test test-all offline-test coverage clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
 
-setup: system-deps install model db  ## Install everything and download the model (needs network once)
+setup: system-deps install model db matcher  ## Install everything and download the model (needs network once)
 	@$(BIN)/gst-recon doctor
 	@echo "Setup complete. From now on the tool runs offline."
 
@@ -36,6 +36,9 @@ model: install  ## Download the GGUF model once and verify its SHA-256
 
 db: install  ## Create the SQLite database
 	$(BIN)/gst-recon db init
+
+matcher: install  ## Train the GSTR-2B pair classifier on synthetic data (seconds, offline)
+	$(BIN)/gst-recon train-matcher
 
 lock: venv  ## Regenerate requirements.lock from the exact pins in pyproject.toml
 	$(PY) scripts/lock.py

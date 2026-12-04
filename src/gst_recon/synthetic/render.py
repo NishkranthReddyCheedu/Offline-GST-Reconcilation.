@@ -17,7 +17,7 @@ from reportlab.lib.colors import Color, HexColor, black, white
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen.canvas import Canvas
 
-from gst_recon.core.models import LineItem
+from gst_recon.core.models import LineItem, format_inr
 from gst_recon.synthetic.invoices import SyntheticInvoice
 from gst_recon.validate.states import STATE_CODES
 
@@ -28,22 +28,6 @@ FOOTER = "SYNTHETIC TEST DOCUMENT - NOT A REAL INVOICE"
 
 
 # ---------------------------------------------------------------- formatting helpers
-
-
-def format_inr(amount: Decimal) -> str:
-    """Indian digit grouping: 1,23,45,678.90."""
-    sign = "-" if amount < 0 else ""
-    whole, frac = f"{abs(amount):.2f}".split(".")
-    if len(whole) > 3:
-        head, tail = whole[:-3], whole[-3:]
-        groups = []
-        while len(head) > 2:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        if head:
-            groups.insert(0, head)
-        whole = ",".join([*groups, tail])
-    return f"{sign}{whole}.{frac}"
 
 
 def format_western(amount: Decimal) -> str:

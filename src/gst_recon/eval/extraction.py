@@ -84,6 +84,11 @@ class ExtractionBenchmark:
     review_docs: int = 0
     review_fields: int = 0
     fields_total: int = 0
+    # Calibration of the review threshold (llm_regex_val mode):
+    wrong_flagged: int = 0  # wrong values the review queue would catch
+    wrong_accepted: int = 0  # wrong values that would pass without review
+    flagged_correct: int = 0  # correct values sent to review anyway
+    low_by_field: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     errors: list[dict[str, Any]] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
@@ -123,6 +128,10 @@ class ExtractionBenchmark:
                 ),
             },
             "review": {
+                "wrong_values_flagged": self.wrong_flagged,
+                "wrong_values_accepted": self.wrong_accepted,
+                "correct_values_flagged": self.flagged_correct,
+                "flagged_by_field": dict(sorted(self.low_by_field.items())),
                 "share_of_invoices": round(self.review_docs / n, 4) if n else None,
                 "share_of_fields": (
                     round(self.review_fields / self.fields_total, 4) if self.fields_total else None
@@ -176,8 +185,11 @@ def run_extraction_benchmark(
             preds["llm_fallback"] = regex_inv if det_ok else final
             bench.seconds_fallback.append(ocr_s if det_ok else total_s)
             bench.fallback_llm_calls += not det_ok
+        wrong_final: list[str] = []
         for mode, pred in preds.items():
             wrong = bench.scores[mode].add(pred, truth)
+            if mode == "llm_regex_val":
+                wrong_final = list(wrong)
             bench.by_capture[t["capture"]][mode].add(pred, truth)
             if mode == "llm_regex_val" and wrong:
                 bench.errors.append(
@@ -194,6 +206,11 @@ def run_extraction_benchmark(
             if ev.confidence < threshold and getattr(truth, f) is not None
         ]
         bench.review_fields += len(low)
+        for f in low:
+            bench.low_by_field[f] += 1
+        bench.wrong_flagged += sum(1 for f in wrong_final if f in low)
+        bench.wrong_accepted += sum(1 for f in wrong_final if f not in low)
+        bench.flagged_correct += sum(1 for f in low if f not in wrong_final)
         bench.fields_total += sum(1 for f in evidence if getattr(truth, f) is not None)
         bench.review_docs += bool(low)
         bench.seconds_total.append(total_s)

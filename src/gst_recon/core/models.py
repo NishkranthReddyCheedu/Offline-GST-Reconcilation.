@@ -42,6 +42,22 @@ def paise_to_money(paise: int) -> Decimal:
     return (Decimal(paise) / 100).quantize(PAISA)
 
 
+def format_inr(amount: Decimal) -> str:
+    """Indian digit grouping: 1,23,45,678.90."""
+    sign = "-" if amount < 0 else ""
+    whole, frac = f"{abs(amount):.2f}".split(".")
+    if len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        groups = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        if head:
+            groups.insert(0, head)
+        whole = ",".join([*groups, tail])
+    return f"{sign}{whole}.{frac}"
+
+
 Money = Annotated[
     Decimal,
     BeforeValidator(to_money),
@@ -234,10 +250,18 @@ class MatchStage(StrEnum):
 
 
 class MatchResult(_Model):
+    """Reconciliation outcome for one book invoice or one unmatched GSTR-2B row.
+
+    Keys are strings so that synthetic document ids and database row ids both fit.
+    """
+
     status: MatchStatus
-    book_invoice_id: int | None = None
-    gstr2b_invoice_id: int | None = None
+    book_key: str | None = None
+    gstr2b_key: str | None = None
     stage: MatchStage | None = None
     score: float | None = Field(default=None, ge=0, le=1)
     differing_fields: list[str] = Field(default_factory=list)
+    differences: dict[str, tuple[str | None, str | None]] = Field(default_factory=dict)
     itc_at_risk: Money = Decimal("0.00")
+    duplicate_of: str | None = None
+    note: str | None = None

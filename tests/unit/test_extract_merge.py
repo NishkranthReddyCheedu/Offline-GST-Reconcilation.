@@ -151,3 +151,45 @@ def test_field_ocr_confidence():
 
 def test_llm_json_round_trip():
     assert LlmInvoice.model_validate(json.loads(llm_invoice().model_dump_json())) == llm_invoice()
+
+
+# Regressions found by the Phase 3 benchmark (documents D0008, D0012, D0015, D0033).
+
+
+def test_llm_zero_tax_means_absent():
+    vals = normalise_llm(llm_invoice(cgst=0.0, sgst=0.0, cess=0.0))
+    assert vals["cgst"] is None and vals["sgst"] is None and vals["cess"] is None
+    assert vals["igst"] == Decimal("180.00")
+    assert normalise_llm(llm_invoice(taxable_value=0.0))["taxable_value"] == Decimal("0.00")
+
+
+def test_llm_gstin_failing_checksum_is_dropped(settings):
+    vals = normalise_llm(llm_invoice(supplier_gstin="19ZZXCI8MBIIZL", buyer_gstin=BUY + "X"))
+    assert vals["supplier_gstin"] is None and vals["buyer_gstin"] is None
+    _, ev = merge(
+        llm_invoice(supplier_gstin="19ZZXCI8MBIIZL"),
+        regex_fields(supplier_gstin=None),
+        [],
+        TEXT,
+        settings,
+    )
+    assert ev["supplier_gstin"].confidence == 0.0
+    assert any("check digit" in n for n in ev["supplier_gstin"].notes)
+
+
+def test_swapped_gstins_resolved_by_business_gstin():
+    sq = squash(TEXT)
+    c = choose("supplier_gstin", BUY, SUP, sq, business_gstin=BUY)
+    assert c.value == SUP and c.source is FieldSource.REGEX
+    c = choose("buyer_gstin", SUP, BUY, sq, business_gstin=BUY)
+    assert c.value == BUY
+    other = make_gstin("27", "ZZKLM5678P", "1")
+    c = choose("supplier_gstin", other, SUP, sq)  # both valid, no business rule
+    assert c.value == SUP  # label-anchored regex read wins
+
+
+def test_bare_dash_is_not_an_invoice_number():
+    from gst_recon.extract.regex import find_invoice_number
+
+    assert find_invoice_number(["Invoice No: —"]) is None
+    assert find_invoice_number(["Invoice No: VIP-00137"]) == "VIP-00137"

@@ -50,7 +50,7 @@ def main(
     setup_logging(settings.logging.level, settings.resolve(settings.paths.log_file))
     if settings.privacy.block_network:
         ctx.with_resource(network_guard(allow_loopback=False))
-    ctx.obj = {"settings": settings}
+    ctx.obj = {"settings": settings, "config_path": config}
 
 
 @app.command()
@@ -188,6 +188,92 @@ def eval_extract(
     truths = select_truths(ds, limit=limit, per_capture=per_capture)
     bench = run_extraction_benchmark(settings, ds, None if no_llm else get_llm(settings), truths)
     typer.echo(json.dumps({**bench.summary(), "errors": bench.errors[:30]}, indent=2))
+
+
+def _load_classifier(settings: Settings):  # type: ignore[no-untyped-def]
+    from gst_recon.match.classifier import PairClassifier
+
+    path = settings.resolve(settings.match.ml.model_path)
+    return PairClassifier.load(path) if path.is_file() else None
+
+
+@app.command("train-matcher")
+def train_matcher(
+    ctx: typer.Context,
+    with_corrections: Annotated[
+        bool, typer.Option(help="Also learn from match decisions saved in the review UI.")
+    ] = True,
+) -> None:
+    """Train the GSTR-2B pair classifier (synthetic seeds + human corrections)."""
+    from gst_recon.match.train import train_pair_classifier
+
+    settings = _settings(ctx)
+    conn = None
+    db_path = settings.resolve(settings.paths.db_path)
+    if with_corrections and db_path.is_file():
+        conn = connect(db_path)
+    try:
+        clf = train_pair_classifier(settings, conn=conn)
+    finally:
+        if conn is not None:
+            conn.close()
+    path = settings.resolve(settings.match.ml.model_path)
+    clf.save(path)
+    typer.echo(
+        f"saved {clf.kind} classifier to {path} "
+        f"({clf.n_train} pairs, {clf.n_positive} matches, "
+        f"{clf.meta['human_corrections']} human corrections)"
+    )
+
+
+@app.command()
+def reconcile(
+    ctx: typer.Context,
+    books: Annotated[Path, typer.Argument(help="Directory of invoice JSON files (books).")],
+    gstr2b: Annotated[Path, typer.Argument(help="GSTR-2B JSON downloaded from the portal.")],
+    out: Annotated[Path | None, typer.Option(help="Write all results as JSON here.")] = None,
+) -> None:
+    """Match book invoices against GSTR-2B and summarise ITC at risk."""
+    from gst_recon.core.models import Invoice
+    from gst_recon.ingest.gstr2b import load_gstr2b
+    from gst_recon.match.engine import Reconciler
+    from gst_recon.match.itc import summarise
+
+    settings = _settings(ctx)
+    book_map: dict[str, Invoice] = {}
+    for path in sorted(books.glob("*.json")):
+        data = json.loads(path.read_text())
+        book_map[path.stem] = Invoice.model_validate(data.get("invoice", data))
+    parsed = load_gstr2b(gstr2b)
+    rows = {f"2B-{i:05d}": r for i, r in enumerate(parsed.invoices, start=1)}
+    result = Reconciler(settings, _load_classifier(settings)).reconcile(book_map, rows)
+    summary = summarise(result.results, book_map, rows, settings.itc)
+    if out:
+        out.write_text(json.dumps([r.model_dump(mode="json") for r in result.results], indent=2))
+    typer.echo(json.dumps(summary.as_dict(), indent=2))
+    if summary.drc01c_indicated:
+        typer.echo(
+            "NOTE: ITC in books exceeds GSTR-2B beyond the configured DRC-01C "
+            "thresholds. For the accountant to review; not tax advice."
+        )
+
+
+@app.command("eval-match")
+def eval_match(
+    ctx: typer.Context,
+    dataset: Annotated[Path | None, typer.Option(help="Synthetic dataset directory.")] = None,
+) -> None:
+    """Matching accuracy per planted mismatch type and ITC caught (stage ablations)."""
+    from gst_recon.eval.matching import run_matching_benchmark, run_noisy_pairing_benchmark
+
+    settings = _settings(ctx)
+    ds = dataset or settings.resolve(settings.synthetic.output_dir)
+    clf = _load_classifier(settings)
+    out = {
+        "truth_books": run_matching_benchmark(settings, ds, clf),
+        "noisy_books_pairing": run_noisy_pairing_benchmark(settings, ds, clf),
+    }
+    typer.echo(json.dumps(out, indent=2))
 
 
 def _total_ram_gb() -> float | None:

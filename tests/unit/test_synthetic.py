@@ -5,12 +5,11 @@ from decimal import Decimal
 import pypdfium2 as pdfium
 import pytest
 
-from gst_recon.core.models import MatchStatus
+from gst_recon.core.models import MatchStatus, format_inr
 from gst_recon.synthetic.entities import SYNTHETIC_PAN_PREFIX
 from gst_recon.synthetic.generate import generate_dataset, plan_dataset
 from gst_recon.synthetic.gstr2b import reformat_invoice_number
 from gst_recon.synthetic.invoices import fiscal_year_short, format_invoice_number
-from gst_recon.synthetic.render import format_inr
 from gst_recon.validate.gstin import is_valid_gstin, pan_of
 
 

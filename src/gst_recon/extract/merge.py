@@ -64,10 +64,15 @@ def _llm_amount(v: float | None) -> Decimal | None:
 
 
 def _llm_gstin(v: str | None) -> str | None:
+    """A model-read GSTIN counts only if it passes the check digit (after OCR repair).
+    The model cannot verify a checksum, so an invalid one is treated as not found."""
     if not v:
         return None
     g = normalize_gstin(v)
-    return g if is_valid_gstin(g) else (repair_gstin(g) or g)
+    return g if is_valid_gstin(g) else repair_gstin(g)
+
+
+TAX_ONLY_FIELDS = ("cgst", "sgst", "igst", "cess")
 
 
 def normalise_llm(llm: LlmInvoice) -> dict[str, Any]:
@@ -79,6 +84,8 @@ def normalise_llm(llm: LlmInvoice) -> dict[str, Any]:
         "invoice_date": parse_date(llm.invoice_date) if llm.invoice_date else None,
         "place_of_supply": state_code_from_text(llm.place_of_supply),
         **{f: _llm_amount(getattr(llm, f)) for f in AMOUNT_FIELDS},
+        # The model writes 0 for a tax the invoice does not charge; that is "absent".
+        **{f: _llm_amount(getattr(llm, f)) or None for f in TAX_ONLY_FIELDS},
     }
 
 
@@ -136,7 +143,9 @@ class Choice:
     notes: list[str]
 
 
-def choose(field: str, llm_v: Any, rx_v: Any, text_sq: str) -> Choice:
+def choose(
+    field: str, llm_v: Any, rx_v: Any, text_sq: str, business_gstin: str | None = None
+) -> Choice:
     if llm_v is None and rx_v is None:
         return Choice(None, FieldSource.LLM, 0.0, ["not found"])
     if rx_v is None:
@@ -148,9 +157,15 @@ def choose(field: str, llm_v: Any, rx_v: Any, text_sq: str) -> Choice:
     note = [f"LLM {llm_v!s} vs regex {rx_v!s}"]
     if field in ("supplier_gstin", "buyer_gstin"):
         lv, rv = is_valid_gstin(llm_v), is_valid_gstin(rx_v)
-        if rv and not lv:
-            return Choice(rx_v, FieldSource.REGEX, 0.0, note)
-        return Choice(llm_v, FieldSource.LLM, 0.0, note)
+        if lv and not rv:
+            return Choice(llm_v, FieldSource.LLM, 0.0, note)
+        if business_gstin:
+            # The buyer is you; the supplier is anyone else. The model sometimes swaps them.
+            want_business = field == "buyer_gstin"
+            if (llm_v == business_gstin) != want_business:
+                return Choice(rx_v, FieldSource.REGEX, 0.0, [*note, "LLM value fails buyer rule"])
+        # Both valid (or both invalid): the label-anchored regex read wins.
+        return Choice(rx_v, FieldSource.REGEX, 0.0, note)
     if field == "invoice_date":
         return Choice(rx_v, FieldSource.REGEX, 0.0, note)  # printed text, parsed day-first
     if _in_text(llm_v, text_sq) or not _in_text(rx_v, text_sq):
@@ -245,7 +260,15 @@ def merge(
 ) -> tuple[Invoice, dict[str, FieldEvidence]]:
     text_sq = squash(text)
     llm_vals = normalise_llm(llm) if llm else dict.fromkeys(INVOICE_FIELDS)
-    choices = {f: choose(f, llm_vals.get(f), getattr(rx, f), text_sq) for f in INVOICE_FIELDS}
+    business = settings.business.gstin
+    choices = {
+        f: choose(f, llm_vals.get(f), getattr(rx, f), text_sq, business) for f in INVOICE_FIELDS
+    }
+    if llm is not None:
+        for f in ("supplier_gstin", "buyer_gstin"):
+            raw = getattr(llm, f)
+            if raw and llm_vals[f] is None:
+                choices[f].notes.append(f"LLM read {raw!r}: fails the GSTIN check digit")
     resolve_amounts(llm_vals, rx, choices)
 
     inv = Invoice(

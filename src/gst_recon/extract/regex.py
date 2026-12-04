@@ -142,7 +142,8 @@ def find_invoice_number(lines: list[str]) -> str | None:
         return None
     token = value.split()[0] if " " in value and not re.search(r"\s/\s", value) else value
     token = re.split(r"\s+(?:dt|date|dated)\b", token, flags=re.IGNORECASE)[0]
-    return token.strip(" :.,") or None
+    token = token.strip(" :.,")
+    return token if re.search(r"[0-9A-Za-z]", token) else None  # not a bare dash
 
 
 def find_date(lines: list[str]) -> dt.date | None:
