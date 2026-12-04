@@ -103,6 +103,7 @@ class ConfidenceWeights(_Strict):
 
 class ExtractConfig(_Strict):
     confidence_weights: ConfidenceWeights
+    consistent_single_source_agreement: float = Field(default=0.75, ge=0, le=1)
 
 
 class ValidateConfig(_Strict):

@@ -399,6 +399,29 @@ def run_app(ctx: typer.Context) -> None:
     raise typer.Exit(subprocess.call(cmd, env=env))  # noqa: S603 - fixed arguments
 
 
+@app.command()
+def export(
+    ctx: typer.Context,
+    out: Annotated[Path | None, typer.Option(help="Output directory.")] = None,
+) -> None:
+    """Excel exception register, vendor email drafts and Tally XML (latest reconciliation)."""
+    from gst_recon.service import export_all
+
+    settings = _settings(ctx)
+    repo = _repo(settings)
+    try:
+        res = export_all(settings, repo, out)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        repo.conn.close()
+    typer.echo(f"register: {res.register}")
+    typer.echo(f"email drafts: {len(res.emails)} in {res.register.parent / 'vendor_emails'}")
+    typer.echo(f"tally: {res.tally} ({res.tally_vouchers} vouchers, skipped {res.tally_skipped})")
+    typer.echo("Tally XML format is unconfirmed: verify by importing into TallyPrime.")
+
+
 @app.command("eval-match")
 def eval_match(
     ctx: typer.Context,

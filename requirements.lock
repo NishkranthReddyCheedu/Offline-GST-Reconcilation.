@@ -16,6 +16,7 @@ coverage==7.18.0
 cryptography==51.0.1
 diskcache==5.6.3
 distlib==0.4.4
+et_xmlfile==2.0.0
 filelock==4.3.2
 h11==0.16.0
 identify==2.6.20
@@ -34,6 +35,7 @@ narwhals==2.30.0
 nodeenv==1.12.0
 numpy==2.5.5
 opencv-python-headless==5.1.0.95
+openpyxl==3.1.5
 packaging==26.4
 pandas==3.1.2
 pdfminer.six==20260107

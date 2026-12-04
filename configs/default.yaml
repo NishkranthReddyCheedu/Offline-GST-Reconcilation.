@@ -78,6 +78,11 @@ extract:
     ocr: 0.35
     agreement: 0.40
     validation: 0.25
+  # Agreement score for a field read by the rules alone (model not consulted)
+  # when the whole invoice is consistent: required fields present, GSTIN check
+  # digits valid, taxable + taxes = total, line items add up. Two readers that
+  # agree score 1.0; a single reader otherwise 0.5; a disagreement 0.0.
+  consistent_single_source_agreement: 0.75
 
 validate:
   # Absolute tolerance (rupees) when checking tax = rate x taxable value per

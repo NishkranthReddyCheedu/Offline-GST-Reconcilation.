@@ -7,6 +7,7 @@ The model and OCR engine are passed in so callers load them once.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import time
 from dataclasses import dataclass, field
@@ -17,6 +18,9 @@ from PIL import Image
 
 from gst_recon.core.config import Settings
 from gst_recon.core.logging import get_logger
+from gst_recon.core.models import (
+    Invoice,
+)
 from gst_recon.db.repository import Repository
 from gst_recon.extract.llm import InvoiceLlm
 from gst_recon.extract.pipeline import extract_document
@@ -195,3 +199,63 @@ def load_classifier(settings: Settings) -> PairClassifier | None:
     except ValueError as exc:
         log.warning("ignoring pair classifier: %s", exc)
         return None
+
+
+# --------------------------------------------------------------------------- export
+
+
+@dataclass
+class ExportResult:
+    register: Path
+    emails: list[Path]
+    tally: Path
+    tally_vouchers: int
+    tally_skipped: dict[str, int]
+
+
+def export_all(settings: Settings, repo: Repository, out_dir: Path | None = None) -> ExportResult:
+    """Write the exception register, vendor email drafts and Tally XML for the
+    latest reconciliation run."""
+    from gst_recon.export.emails import draft_emails, write_emails
+    from gst_recon.export.excel import write_register
+    from gst_recon.export.register import register_rows
+    from gst_recon.export.tally import tally_xml
+
+    run_id = repo.latest_run_id("match")
+    if run_id is None:
+        raise ValueError("run a reconciliation first")
+    out = out_dir or settings.resolve(settings.paths.output_dir)
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    out = out / f"export-{stamp}"
+    matches = repo.get_matches(run_id)
+    rows = register_rows(repo, matches)
+    books = {str(r.invoice_id): r.book for r in rows if r.invoice_id is not None and r.book}
+    gst_rows = {str(r.gstr2b_id): r.row for r in rows if r.gstr2b_id is not None and r.row}
+    summary = summarise(matches, books, gst_rows, settings.itc)  # type: ignore[arg-type]
+    issues = {int(k): repo.get_issues(int(k)) for k in books}
+    register = write_register(
+        out / "exception_register.xlsx", rows, summary, {k: v for k, v in issues.items() if v}
+    )
+
+    periods = {r.row.return_period for r in rows if r.row and r.row.return_period}
+    period = periods.pop() if len(periods) == 1 else None
+    emails = write_emails(out / "vendor_emails", draft_emails(rows, settings.business.name, period))
+
+    # Tally: only invoices a person can stand behind.
+    status_by_id = {r["id"]: r["status"] for r in repo.invoice_rows()}
+    duplicates = {r.invoice_id for r in rows if r.status.value == "duplicate"}
+    chosen: list[Invoice] = []
+    skipped = {"needs_review": 0, "duplicate": 0, "incomplete": 0}
+    for key, inv in sorted(books.items(), key=lambda kv: int(kv[0])):
+        iid = int(key)
+        if iid in duplicates:
+            skipped["duplicate"] += 1
+        elif status_by_id.get(iid) == "needs_review":
+            skipped["needs_review"] += 1
+        elif inv.total is None or inv.taxable_value is None or inv.invoice_date is None:
+            skipped["incomplete"] += 1
+        else:
+            chosen.append(inv)
+    tally = out / "tally_purchase_vouchers.xml"
+    tally.write_bytes(tally_xml(chosen, settings.export.tally))
+    return ExportResult(register, emails, tally, len(chosen), skipped)

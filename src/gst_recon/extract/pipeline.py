@@ -92,12 +92,18 @@ def extract_document(
     rx = extract_regex(text, settings.business.gstin)
     lines = parse_line_items(text, settings.validate_.allowed_gst_rates)
     llm_out: LlmOutput | None = None
-    if llm is not None:
-        det, _ = merge(None, rx, pages, text, settings, table_lines=lines)
-        if settings.llm.mode == "always" or not deterministic_ok(det):
-            llm_out = llm.extract(*llm_request(text, rx.taxable_value, lines))
+    det, _ = merge(None, rx, pages, text, settings, table_lines=lines)
+    consistent = deterministic_ok(det)
+    if llm is not None and (settings.llm.mode == "always" or not consistent):
+        llm_out = llm.extract(*llm_request(text, rx.taxable_value, lines))
     invoice, evidence = merge(
-        llm_out.invoice if llm_out else None, rx, pages, text, settings, table_lines=lines
+        llm_out.invoice if llm_out else None,
+        rx,
+        pages,
+        text,
+        settings,
+        table_lines=lines,
+        consistent=consistent,
     )
     issues = validate_invoice(invoice, settings)
     seconds = time.perf_counter() - start + doc.seconds

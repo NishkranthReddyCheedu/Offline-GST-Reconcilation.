@@ -60,9 +60,11 @@ def test_empty_database_pages(app_env):
     assert any("No invoices yet" in i.value for i in at.info)
     at = run("Reconcile")
     assert any("import a GSTR-2B" in i.value for i in at.info)
+    at = run("Export")
+    assert any("reconciliation first" in i.value for i in at.info)
 
 
-def test_review_and_reconcile_with_data(app_env, tmp_path):
+def test_review_reconcile_export_with_data(app_env, tmp_path):
     s, repo = app_env
     path, si = sample_pdf(tmp_path)
     out = process_file(path, s, repo, engine=None, llm=None)
@@ -88,3 +90,10 @@ def test_review_and_reconcile_with_data(app_env, tmp_path):
     assert not at.exception, at.exception
     confirmed, _ = repo.match_decisions()
     assert len(confirmed) == 1
+
+    at = run("Export")
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    assert any("verify by importing into TallyPrime" in w.value for w in at.warning)
+    exports = list((s.resolve(s.paths.output_dir)).glob("export-*/exception_register.xlsx"))
+    assert exports

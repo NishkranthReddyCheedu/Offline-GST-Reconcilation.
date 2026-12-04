@@ -88,3 +88,29 @@ def test_raw_llm_invoice_keeps_model_values():
     llm = empty_llm_invoice().model_copy(update={"invoice_number": "X", "total": 10.5})
     inv = raw_llm_invoice(llm)
     assert inv.invoice_number == "X" and str(inv.total) == "10.50"
+
+
+def test_consistent_rules_only_result_is_not_sent_to_review(tmp_path, settings):
+    from gst_recon.extract.pipeline import extract_document
+    from gst_recon.review.corrections import review_reasons
+
+    path, si = sample_pdf(tmp_path, layout="classic")
+    result = extract_document(ingest_file(path, settings, None), settings, None)
+    assert result.invoice.invoice_number == si.invoice.invoice_number
+    threshold = settings.review.field_confidence_threshold
+    assert review_reasons(result, threshold) == []
+    ev = result.evidence["invoice_number"]
+    assert ev.confidence >= threshold and "consistency checks" in ev.notes[0]
+
+
+def test_inconsistent_rules_only_result_is_flagged(tmp_path, settings):
+    from gst_recon.extract.merge import merge
+    from gst_recon.extract.regex import extract_regex
+    from gst_recon.ocr.layout import document_text
+
+    path, _ = sample_pdf(tmp_path, layout="classic")
+    doc = ingest_file(path, settings, None)
+    text = document_text(doc.page_texts)
+    rx = extract_regex(text, None)
+    _, ev = merge(None, rx, doc.page_texts, text, settings, consistent=False)
+    assert ev["invoice_number"].confidence < settings.review.field_confidence_threshold

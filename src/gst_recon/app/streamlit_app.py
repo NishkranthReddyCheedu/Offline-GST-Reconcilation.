@@ -25,6 +25,7 @@ from gst_recon.core.offline import disable_telemetry, network_guard
 from gst_recon.db import Repository, connect, init_db
 from gst_recon.review.corrections import apply_field_corrections, record_match_decision
 from gst_recon.service import (
+    export_all,
     import_gstr2b,
     load_classifier,
     process_file,
@@ -439,10 +440,48 @@ def page_reconcile(settings: Settings, repo: Repository) -> None:
     )
 
 
+def page_export(settings: Settings, repo: Repository) -> None:
+    st.header("4. Export")
+    st.caption(DISCLAIMER)
+    if repo.latest_run_id("match") is None:
+        st.info("Run a reconciliation first.")
+        return
+    if st.button("Create exports", type="primary"):
+        res = export_all(settings, repo)
+        st.session_state["export"] = res
+    res = st.session_state.get("export")
+    if res is None:
+        return
+    st.success(f"Written to {res.register.parent}")
+    st.download_button(
+        "Exception register (Excel)",
+        res.register.read_bytes(),
+        file_name=res.register.name,
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    st.download_button(
+        f"Tally XML ({res.tally_vouchers} purchase vouchers)",
+        res.tally.read_bytes(),
+        file_name=res.tally.name,
+        mime="application/xml",
+    )
+    st.warning(
+        "The Tally XML format is unconfirmed: verify by importing into TallyPrime "
+        "(a test company first). Ledgers named in the config must exist. "
+        f"Not exported: {res.tally_skipped}."
+    )
+    st.subheader(f"Vendor email drafts ({len(res.emails)})")
+    st.caption("Drafts only. Nothing is sent from this tool.")
+    for p in res.emails:
+        with st.expander(p.stem):
+            st.code(p.read_text(encoding="utf-8"), language=None)
+
+
 PAGES = {
     "Add files": page_process,
     "Review": page_review,
     "Reconcile": page_reconcile,
+    "Export": page_export,
 }
 
 

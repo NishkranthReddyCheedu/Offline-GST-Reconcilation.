@@ -257,7 +257,10 @@ def merge(
     settings: Settings,
     validity: dict[str, bool | None] | None = None,
     table_lines: list[LineItem] | None = None,
+    consistent: bool = False,
 ) -> tuple[Invoice, dict[str, FieldEvidence]]:
+    """`consistent`: the rules-only result passed every cross-check, which
+    corroborates single-source fields (only applies when `llm` is None)."""
     text_sq = squash(text)
     llm_vals = normalise_llm(llm) if llm else dict.fromkeys(INVOICE_FIELDS)
     business = settings.business.gstin
@@ -270,6 +273,12 @@ def merge(
             if raw and llm_vals[f] is None:
                 choices[f].notes.append(f"LLM read {raw!r}: fails the GSTIN check digit")
     resolve_amounts(llm_vals, rx, choices)
+    if llm is None and consistent:
+        boost = settings.extract.consistent_single_source_agreement
+        for c in choices.values():
+            if c.value is not None and c.agreement == 0.5:
+                c.agreement = boost
+                c.notes = ["rules only; invoice passes all consistency checks"]
 
     inv = Invoice(
         **{f: c.value for f, c in choices.items()},
@@ -299,7 +308,7 @@ def merge(
             confidence=round(min(1.0, max(0.0, conf)), 4),
             source=c.source,
             ocr_confidence=round(ocr_used, 4),
-            regex_agrees=None if c.agreement == 0.5 else c.agreement == 1.0,
+            regex_agrees=None if 0 < c.agreement < 1 else c.agreement == 1.0,
             validation_ok=ok,
             notes=c.notes,
         )
