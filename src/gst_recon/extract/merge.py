@@ -35,6 +35,7 @@ from gst_recon.core.models import (
 )
 from gst_recon.extract.regex import RegexFields, parse_date
 from gst_recon.extract.schema import LlmInvoice
+from gst_recon.validate import rules
 from gst_recon.validate.gstin import is_valid_gstin, normalize_gstin, repair_gstin
 from gst_recon.validate.states import state_code_from_text
 
@@ -233,28 +234,6 @@ def page_confidence(pages: list[PageText]) -> float:
     return (sum(words) / len(words) / 100) if words else 0.0
 
 
-# ---------------------------------------------------------------- simple field checks
-
-
-def field_validity(inv: Invoice) -> dict[str, bool | None]:
-    """Per-field pass/fail used in confidence; the full rule set lives in `validate`."""
-    vals = {f: getattr(inv, f) for f in AMOUNT_FIELDS}
-    res = arithmetic_residual(vals)
-    arith = None if res is None else res <= ROUND_TOLERANCE
-    today = dt.date.today()
-    out: dict[str, bool | None] = {
-        "supplier_gstin": is_valid_gstin(inv.supplier_gstin) if inv.supplier_gstin else None,
-        "buyer_gstin": is_valid_gstin(inv.buyer_gstin) if inv.buyer_gstin else None,
-        "invoice_date": (inv.invoice_date <= today) if inv.invoice_date else None,
-        "place_of_supply": inv.place_of_supply is not None or None,
-        "supplier_name": None,
-        "invoice_number": None,
-    }
-    for f in AMOUNT_FIELDS:
-        out[f] = arith if getattr(inv, f) is not None else None
-    return out
-
-
 def merge(
     llm: LlmInvoice | None,
     rx: RegexFields,
@@ -275,7 +254,9 @@ def merge(
             llm_line_items(llm) if llm else [], table_lines or [], choices["taxable_value"].value
         ),
     )
-    checks = validity if validity is not None else field_validity(inv)
+    if validity is None:
+        validity = rules.field_validity(inv, rules.validate_invoice(inv, settings))
+    checks = validity
     w = settings.extract.confidence_weights
     fallback_ocr = page_confidence(pages)
     evidence: dict[str, FieldEvidence] = {}

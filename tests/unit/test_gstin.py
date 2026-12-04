@@ -151,3 +151,8 @@ def test_state_code_from_text(text, code):
 def test_state_table():
     assert len(STATE_CODES) >= 38
     assert all(len(k) == 2 and k.isdigit() for k in STATE_CODES)
+
+
+def test_repair_digit_read_in_letter_position():
+    ocr = VALID[:2] + "2" + VALID[3:]  # 'Z' of the PAN read as '2'
+    assert repair_gstin(ocr) == VALID

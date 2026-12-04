@@ -20,6 +20,7 @@ from gst_recon.extract.table import parse_line_items, parse_row
 from gst_recon.ingest.loader import IngestedDocument
 from gst_recon.ocr.layout import document_text
 from gst_recon.validate.gstin import is_valid_gstin
+from gst_recon.validate.rules import validate_invoice
 
 log = get_logger("extract")
 QUICK_RATES = [
@@ -98,6 +99,7 @@ def extract_document(
     invoice, evidence = merge(
         llm_out.invoice if llm_out else None, rx, pages, text, settings, table_lines=lines
     )
+    issues = validate_invoice(invoice, settings)
     seconds = time.perf_counter() - start + doc.seconds
     if llm_out:
         log.debug(
@@ -107,4 +109,4 @@ def extract_document(
             llm_out.prompt_tokens,
             llm_out.completion_tokens,
         )
-    return ExtractionResult(invoice=invoice, evidence=evidence, seconds=seconds)
+    return ExtractionResult(invoice=invoice, evidence=evidence, issues=issues, seconds=seconds)
