@@ -1,0 +1,150 @@
+# Default configuration for the Offline GST Invoice Reconciliation Copilot.
+#
+# Override any key by passing `--config my.yaml` to the CLI or setting the
+# GST_RECON_CONFIG environment variable. A user file is deep-merged over this
+# one, so it only needs the keys you want to change. Unknown keys are rejected.
+#
+# LEGAL NOTE: every value tagged "VERIFY" encodes a GST rule or a portal
+# behaviour. Check it against the latest CBIC notifications / GSTN advisories
+# before relying on it. This tool flags issues for an accountant to decide on;
+# it is not tax advice.
+
+paths:
+  data_dir: data
+  db_path: data/gst_recon.sqlite3
+  models_dir: models
+  output_dir: data/output
+  log_file: data/logs/gst_recon.log
+
+privacy:
+  # Install a socket guard in CLI runs that raises on any non-loopback
+  # connection or DNS lookup. The Streamlit app always allows loopback (it
+  # serves the UI over localhost) but blocks everything else.
+  block_network: true
+
+logging:
+  level: INFO
+
+ingest:
+  pdf_render_dpi: 300
+  # A PDF page whose text layer has at least this many non-space characters is
+  # treated as a digital PDF and OCR is skipped for that page.
+  min_text_layer_chars: 40
+  max_image_side_px: 3500
+  deskew: true
+  correct_rotation: true
+  binarize: true
+  denoise: true
+
+ocr:
+  engine: tesseract          # tesseract | rapidocr
+  tesseract:
+    lang: eng
+    oem: 1                   # LSTM engine
+    psm: 6                   # assume a uniform block of text
+  rapidocr: {}
+  # Words below this OCR confidence (0-100) count as low-confidence evidence.
+  low_word_confidence: 60
+
+llm:
+  backend: llama_cpp         # llama_cpp | none (regex-only ablation)
+  # Model is downloaded once by `make setup` and verified by SHA-256.
+  repo_id: unsloth/Qwen3-1.7B-GGUF
+  revision: d7f544eead698dbd1f15126ef60b45a1e1933222
+  filename: Qwen3-1.7B-Q4_K_M.gguf
+  sha256: b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897
+  license: apache-2.0
+  n_ctx: 4096
+  n_threads: null            # null = number of physical cores
+  temperature: 0.0
+  max_tokens: 1200
+  disable_thinking: true     # Qwen3: append /no_think so the model answers directly
+  few_shot_examples: 0
+
+extract:
+  # Weights for combining evidence into a per-field confidence in [0, 1].
+  confidence_weights:
+    ocr: 0.35
+    agreement: 0.40
+    validation: 0.25
+
+validate:
+  # Absolute tolerance (rupees) when checking tax = rate x taxable value per
+  # line, and when checking that lines add up to invoice totals. Invoices are
+  # usually rounded to the rupee or paisa; 1 rupee absorbs that.
+  line_tax_tolerance_rupees: 1.00
+  total_tolerance_rupees: 1.00
+  # GST rates (percent) accepted as valid. VERIFY: rate slabs change by
+  # notification (e.g. the September 2025 rationalisation). Historic rates are
+  # kept so that older invoices still validate.
+  allowed_gst_rates: [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40]
+  max_future_days: 0         # invoice date may not be after today
+
+match:
+  date_tolerance_days: 3
+  amount_tolerance_rupees: 10.0
+  amount_tolerance_percent: 1.0
+  supplier_name_min_similarity: 85   # rapidfuzz token_set_ratio, 0-100
+  strip_fiscal_year_prefix: true
+  # Blocking: only score candidate pairs that share any of these keys.
+  blocking:
+    max_gstin_edit_distance: 2
+    max_amount_ratio_diff: 0.10
+  ml:
+    enabled: true
+    model: logistic          # logistic | lightgbm
+    threshold: 0.5
+    model_path: models/pair_classifier.joblib
+  assignment: hungarian      # hungarian | greedy
+
+itc:
+  # Rule 88D / Form DRC-01C: intimation when ITC availed in GSTR-3B exceeds
+  # ITC available in GSTR-2B by more than BOTH thresholds below.
+  # VERIFY: values as understood from Notification 38/2023-Central Tax
+  # (Rs 25 lakh and 20 percent); confirm against the current notification.
+  drc01c_threshold_rupees: 2500000
+  drc01c_threshold_percent: 20.0
+  # Reply window after DRC-01C intimation. VERIFY against Rule 88D.
+  drc01c_reply_days: 7
+
+review:
+  # Fields with confidence below this go to the human review queue.
+  field_confidence_threshold: 0.80
+  # Match decisions with classifier probability inside this band go to review.
+  match_uncertain_band: [0.35, 0.65]
+
+synthetic:
+  seed: 42
+  n_invoices: 200
+  output_dir: data/synthetic
+  buyer_state_code: "29"     # state of the (fictional) buying business
+  n_suppliers: 40
+  layouts: {classic: 0.2, modern: 0.2, compact: 0.2, letterhead: 0.2, multipage: 0.2}
+  # Fraction of invoices rendered as each capture type.
+  capture_mix: {digital_pdf: 0.3, scanned_pdf: 0.3, phone_photo: 0.4}
+  noise:
+    max_rotation_deg: 4.0
+    max_blur_sigma: 1.2
+    jpeg_quality_range: [45, 85]
+    shadow_probability: 0.4
+    perspective_strength: 0.06
+  # Planted mismatches between the purchase register and GSTR-2B.
+  mismatch_rates:
+    missing_in_2b: 0.08
+    taxable_value_diff: 0.06
+    tax_amount_diff: 0.05
+    wrong_gstin: 0.04
+    invoice_number_format: 0.12
+    date_diff: 0.06
+    duplicate_in_books: 0.03
+    extra_in_2b: 0.06
+
+export:
+  tally:
+    company_name: "Demo Traders (Synthetic)"
+    purchase_ledger: Purchase Accounts
+    cgst_ledger: Input CGST
+    sgst_ledger: Input SGST
+    igst_ledger: Input IGST
+    cess_ledger: Input Cess
+    round_off_ledger: Round Off

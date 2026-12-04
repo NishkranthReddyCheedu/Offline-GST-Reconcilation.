@@ -1,0 +1,112 @@
+"""Command-line interface. Every pipeline stage gets a subcommand here.
+
+The global callback loads settings, sets up logging and, unless disabled in
+config, installs the network guard for the whole command so that no stage can
+reach the network.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import shutil
+from pathlib import Path
+from typing import Annotated
+
+import typer
+import yaml
+
+from gst_recon import __version__
+from gst_recon.core.config import Settings, load_settings
+from gst_recon.core.logging import setup_logging
+from gst_recon.core.offline import network_guard
+from gst_recon.db import connect, init_db
+
+app = typer.Typer(
+    name="gst-recon",
+    help="Offline GST invoice reconciliation copilot. Runs fully on this machine.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+db_app = typer.Typer(help="Database commands.", no_args_is_help=True)
+app.add_typer(db_app, name="db")
+
+
+def _settings(ctx: typer.Context) -> Settings:
+    settings: Settings = ctx.obj["settings"]
+    return settings
+
+
+@app.callback()
+def main(
+    ctx: typer.Context,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", "-c", help="YAML file merged over configs/default.yaml."),
+    ] = None,
+) -> None:
+    settings = load_settings(config)
+    setup_logging(settings.logging.level, settings.resolve(settings.paths.log_file))
+    if settings.privacy.block_network:
+        ctx.with_resource(network_guard(allow_loopback=False))
+    ctx.obj = {"settings": settings}
+
+
+@app.command()
+def version() -> None:
+    """Print the version."""
+    typer.echo(f"gst-recon {__version__}")
+
+
+@app.command("config")
+def show_config(ctx: typer.Context) -> None:
+    """Print the effective configuration as YAML."""
+    data = _settings(ctx).model_dump(mode="json", by_alias=True)
+    typer.echo(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
+
+
+@db_app.command("init")
+def db_init(ctx: typer.Context) -> None:
+    """Create the SQLite database and tables (idempotent)."""
+    settings = _settings(ctx)
+    db_path = settings.resolve(settings.paths.db_path)
+    conn = connect(db_path)
+    try:
+        version_ = init_db(conn)
+    finally:
+        conn.close()
+    typer.echo(f"Database ready at {db_path} (schema v{version_})")
+
+
+def _total_ram_gb() -> float | None:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024**3
+    except (ValueError, OSError, AttributeError):
+        return None
+
+
+@app.command()
+def doctor(ctx: typer.Context) -> None:
+    """Check that the machine has what the pipeline needs. Exit 1 if not."""
+    settings = _settings(ctx)
+    ok = True
+
+    def report(name: str, passed: bool, detail: str) -> None:
+        nonlocal ok
+        ok &= passed
+        typer.echo(f"[{'OK' if passed else 'MISSING'}] {name}: {detail}")
+
+    report("python", True, platform.python_version())
+    tesseract = shutil.which("tesseract")
+    report("tesseract", tesseract is not None, tesseract or "install tesseract-ocr")
+    model = settings.model_path
+    report("llm model", model.is_file(), str(model) if model.is_file() else "run `make model`")
+    ram = _total_ram_gb()
+    report("ram", True, f"{ram:.1f} GB total" if ram else "unknown")
+    report("network guard", True, "on" if settings.privacy.block_network else "OFF (config)")
+    if not ok:
+        raise typer.Exit(code=1)
+
+
+if __name__ == "__main__":
+    app()

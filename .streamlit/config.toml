@@ -1,0 +1,12 @@
+# Privacy: no usage statistics, UI served on localhost only.
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = true
+address = "localhost"
+port = 8501
+maxUploadSize = 50
+
+[client]
+showErrorDetails = true
