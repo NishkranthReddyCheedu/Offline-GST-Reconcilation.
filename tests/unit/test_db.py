@@ -167,3 +167,24 @@ def test_runs(repo: Repository):
 def test_count_rejects_unknown_table(repo: Repository):
     with pytest.raises(ValueError):
         repo.count("sqlite_master; DROP TABLE runs")
+
+
+def test_migrates_v1_database():
+    """A v1 database (no match note columns) is upgraded in place, data kept."""
+    from importlib import resources
+
+    c = connect(":memory:")
+    v1 = resources.files("gst_recon.db").joinpath("schema.sql").read_text("utf-8")
+    v1 = v1.replace(
+        "    duplicate_of_invoice_id INTEGER REFERENCES invoices(id) "
+        "ON DELETE SET NULL,\n    note            TEXT,\n",
+        "",
+    )
+    c.executescript(v1)
+    c.execute("PRAGMA user_version = 1")
+    c.execute("INSERT INTO runs (kind) VALUES ('match')")
+    assert "note" not in {r[1] for r in c.execute("PRAGMA table_info(matches)")}
+    assert init_db(c) == SCHEMA_VERSION == 2
+    cols = {r[1] for r in c.execute("PRAGMA table_info(matches)")}
+    assert {"note", "duplicate_of_invoice_id"} <= cols
+    assert c.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1

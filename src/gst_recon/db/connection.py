@@ -6,7 +6,16 @@ import sqlite3
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+# Upgrades from version N to N + 1, applied in order to existing databases.
+MIGRATIONS: dict[int, list[str]] = {
+    1: [
+        "ALTER TABLE matches ADD COLUMN duplicate_of_invoice_id INTEGER "
+        "REFERENCES invoices(id) ON DELETE SET NULL",
+        "ALTER TABLE matches ADD COLUMN note TEXT",
+    ],
+}
 
 
 def connect(path: str | Path) -> sqlite3.Connection:
@@ -28,9 +37,16 @@ def init_db(conn: sqlite3.Connection) -> int:
         raise RuntimeError(
             f"database schema v{current} is newer than this code (v{SCHEMA_VERSION})"
         )
-    if current < SCHEMA_VERSION:
+    if current == 0:
         sql = resources.files("gst_recon.db").joinpath("schema.sql").read_text("utf-8")
         with conn:
             conn.executescript(sql)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        return SCHEMA_VERSION
+    while current < SCHEMA_VERSION:
+        with conn:
+            for statement in MIGRATIONS[current]:
+                conn.execute(statement)
+            current += 1
+            conn.execute(f"PRAGMA user_version = {current}")
     return SCHEMA_VERSION

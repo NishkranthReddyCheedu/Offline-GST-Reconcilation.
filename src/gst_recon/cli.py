@@ -21,7 +21,7 @@ from gst_recon import __version__
 from gst_recon.core.config import Settings, load_settings
 from gst_recon.core.logging import setup_logging
 from gst_recon.core.offline import network_guard
-from gst_recon.db import connect, init_db
+from gst_recon.db import Repository, connect, init_db
 
 app = typer.Typer(
     name="gst-recon",
@@ -163,6 +163,109 @@ def extract(
     typer.echo(result.model_dump_json(indent=2))
 
 
+def _repo(settings: Settings) -> Repository:
+    conn = connect(settings.resolve(settings.paths.db_path))
+    init_db(conn)
+    return Repository(conn)
+
+
+SUPPORTED = {".pdf", ".jpg", ".jpeg", ".png"}
+
+
+@app.command()
+def process(
+    ctx: typer.Context,
+    paths: Annotated[list[Path], typer.Argument(exists=True, help="Files or folders.")],
+    no_llm: Annotated[bool, typer.Option("--no-llm", help="Regex and table rules only.")] = False,
+) -> None:
+    """Ingest, OCR, extract and validate invoices into the database (model loaded once)."""
+    from gst_recon.ocr import get_engine
+    from gst_recon.service import process_file
+
+    settings = _settings(ctx)
+    files = sorted(
+        f
+        for p in paths
+        for f in ([p] if p.is_file() else p.rglob("*"))
+        if f.is_file() and f.suffix.lower() in SUPPORTED
+    )
+    if not files:
+        typer.echo("no PDF/JPG/PNG files found", err=True)
+        raise typer.Exit(code=1)
+    llm = None
+    if not no_llm and settings.model_path.is_file():
+        from gst_recon.extract.llm import get_llm
+
+        llm = get_llm(settings)
+    elif not no_llm:
+        typer.echo("model not downloaded (`make model`): using rules only", err=True)
+    repo = _repo(settings)
+    engine = get_engine(settings.ocr)
+    run_id = repo.start_run("ingest", {"files": len(files), "llm": llm is not None})
+    counts = {"ok": 0, "needs_review": 0, "skipped": 0, "error": 0}
+    try:
+        for n, f in enumerate(files, start=1):
+            out = process_file(f, settings, repo, engine, llm, run_id)
+            key = (
+                "error"
+                if out.error
+                else "skipped"
+                if out.skipped
+                else "needs_review"
+                if out.needs_review
+                else "ok"
+            )
+            counts[key] += 1
+            typer.echo(
+                f"[{n}/{len(files)}] {f.name}: {key} ({out.seconds:.1f}s)"
+                + (f" {out.error}" if out.error else "")
+            )
+    finally:
+        repo.finish_run(run_id, json.dumps(counts))
+        repo.conn.close()
+    typer.echo(json.dumps(counts))
+    if counts["error"]:
+        raise typer.Exit(code=2)
+
+
+@app.command("import-2b")
+def import_2b(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="GSTR-2B JSON.")],
+) -> None:
+    """Import a GSTR-2B JSON file into the database (once per file)."""
+    from gst_recon.service import import_gstr2b
+
+    repo = _repo(_settings(ctx))
+    try:
+        res = import_gstr2b(file, repo)
+    finally:
+        repo.conn.close()
+    state = "already imported" if res.already_imported else "imported"
+    typer.echo(f"{state}: {res.n_invoices} B2B invoices (return id {res.return_id})")
+    for section, n in res.skipped_sections.items():
+        typer.echo(f"not reconciled: section {section} ({n} suppliers)")
+
+
+@app.command()
+def match(ctx: typer.Context) -> None:
+    """Reconcile every invoice in the database against imported GSTR-2B rows."""
+    from gst_recon.service import reconcile_db
+
+    settings = _settings(ctx)
+    repo = _repo(settings)
+    try:
+        rec = reconcile_db(settings, repo, _load_classifier(settings))
+    finally:
+        repo.conn.close()
+    typer.echo(json.dumps(rec.summary.as_dict(), indent=2))
+    if rec.summary.drc01c_indicated:
+        typer.echo(
+            "NOTE: ITC in books exceeds GSTR-2B beyond the configured DRC-01C "
+            "thresholds. For the accountant to review; not tax advice."
+        )
+
+
 @app.command("eval-extract")
 def eval_extract(
     ctx: typer.Context,
@@ -191,10 +294,9 @@ def eval_extract(
 
 
 def _load_classifier(settings: Settings):  # type: ignore[no-untyped-def]
-    from gst_recon.match.classifier import PairClassifier
+    from gst_recon.service import load_classifier
 
-    path = settings.resolve(settings.match.ml.model_path)
-    return PairClassifier.load(path) if path.is_file() else None
+    return load_classifier(settings)
 
 
 @app.command("train-matcher")
@@ -256,6 +358,45 @@ def reconcile(
             "NOTE: ITC in books exceeds GSTR-2B beyond the configured DRC-01C "
             "thresholds. For the accountant to review; not tax advice."
         )
+
+
+@app.command()
+def retrain(ctx: typer.Context) -> None:
+    """Learn from review corrections: retrain the matcher, export field corrections."""
+    from gst_recon.review.retrain import retrain as run_retrain
+
+    settings = _settings(ctx)
+    conn = connect(settings.resolve(settings.paths.db_path))
+    init_db(conn)
+    try:
+        report = run_retrain(settings, conn)
+    finally:
+        conn.close()
+    typer.echo(json.dumps(report.as_dict(), indent=2))
+
+
+@app.command("app")
+def run_app(ctx: typer.Context) -> None:
+    """Start the review UI on http://localhost:8501 (offline)."""
+    import subprocess
+    import sys
+
+    script = Path(__file__).parent / "app" / "streamlit_app.py"
+    env = {**os.environ, "STREAMLIT_BROWSER_GATHER_USAGE_STATS": "false"}
+    if ctx.obj and ctx.obj.get("config_path"):
+        env["GST_RECON_CONFIG"] = str(ctx.obj["config_path"])
+    cmd = [
+        sys.executable,
+        "-m",
+        "streamlit",
+        "run",
+        str(script),
+        "--server.address",
+        "localhost",
+        "--browser.gatherUsageStats",
+        "false",
+    ]
+    raise typer.Exit(subprocess.call(cmd, env=env))  # noqa: S603 - fixed arguments
 
 
 @app.command("eval-match")

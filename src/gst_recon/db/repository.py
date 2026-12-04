@@ -15,10 +15,19 @@ from decimal import Decimal
 from typing import Any
 
 from gst_recon.core.models import (
+    BBox,
     FieldEvidence,
+    FieldSource,
     Gstr2bInvoice,
     Invoice,
     LineItem,
+    MatchResult,
+    MatchStage,
+    MatchStatus,
+    OcrWord,
+    PageText,
+    Severity,
+    TextSource,
     ValidationIssue,
     money_to_paise,
     paise_to_money,
@@ -280,6 +289,337 @@ class Repository:
             itc_available=bool(row["itc_available"]),
             return_period=row["return_period"],
         )
+
+    def list_gstr2b_ids(self, return_id: int | None = None) -> list[int]:
+        if return_id is None:
+            return [r[0] for r in self.conn.execute("SELECT id FROM gstr2b_invoices ORDER BY id")]
+        return [
+            r[0]
+            for r in self.conn.execute(
+                "SELECT id FROM gstr2b_invoices WHERE return_id = ? ORDER BY id", (return_id,)
+            )
+        ]
+
+    def find_gstr2b_return(self, sha256: str) -> int | None:
+        row = self.conn.execute(
+            "SELECT id FROM gstr2b_returns WHERE sha256 = ?", (sha256,)
+        ).fetchone()
+        return None if row is None else int(row[0])
+
+    def list_gstr2b_returns(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT r.*, (SELECT COUNT(*) FROM gstr2b_invoices g WHERE g.return_id = r.id) "
+            "AS n_invoices FROM gstr2b_returns r ORDER BY r.id"
+        ).fetchall()
+
+    # ------------------------------------------------------------------ documents
+
+    def find_document(self, sha256: str) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = self.conn.execute(
+            "SELECT * FROM documents WHERE sha256 = ?", (sha256,)
+        ).fetchone()
+        return row
+
+    def add_document(
+        self,
+        file_name: str,
+        file_path: str,
+        sha256: str,
+        media_type: str,
+        n_pages: int,
+        run_id: int | None = None,
+    ) -> int:
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO documents (run_id, file_name, file_path, sha256, media_type, "
+                "n_pages) VALUES (?, ?, ?, ?, ?, ?)",
+                (run_id, file_name, file_path, sha256, media_type, n_pages),
+            )
+        return int(cur.lastrowid)  # type: ignore[arg-type]
+
+    def add_page(
+        self,
+        document_id: int,
+        page_no: int,
+        source: str,
+        width: float,
+        height: float,
+        image_path: str | None,
+        mean_confidence: float | None,
+    ) -> int:
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO pages (document_id, page_no, source, width, height, image_path, "
+                "mean_confidence) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (document_id, page_no, source, width, height, image_path, mean_confidence),
+            )
+        return int(cur.lastrowid)  # type: ignore[arg-type]
+
+    def add_words(self, page_id: int, words: list[OcrWord]) -> None:
+        with self.conn:
+            self.conn.executemany(
+                "INSERT INTO ocr_words (page_id, text, confidence, x0, y0, x1, y1, line_no, "
+                "block_no) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        page_id,
+                        w.text,
+                        w.confidence,
+                        w.bbox.x0,
+                        w.bbox.y0,
+                        w.bbox.x1,
+                        w.bbox.y1,
+                        w.line_no,
+                        w.block_no,
+                    )
+                    for w in words
+                ],
+            )
+
+    def get_page_texts(self, document_id: int) -> list[PageText]:
+        out = []
+        for p in self.get_pages(document_id):
+            words = [
+                OcrWord(
+                    text=w["text"],
+                    confidence=w["confidence"],
+                    bbox=BBox(x0=w["x0"], y0=w["y0"], x1=w["x1"], y1=w["y1"]),
+                    line_no=w["line_no"],
+                    block_no=w["block_no"],
+                )
+                for w in self.conn.execute(
+                    "SELECT * FROM ocr_words WHERE page_id = ? ORDER BY id", (p["id"],)
+                )
+            ]
+            out.append(
+                PageText(
+                    page_no=p["page_no"],
+                    source=TextSource(p["source"]),
+                    width=p["width"],
+                    height=p["height"],
+                    words=words,
+                )
+            )
+        return out
+
+    def get_pages(self, document_id: int) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM pages WHERE document_id = ? ORDER BY page_no", (document_id,)
+        ).fetchall()
+
+    def invoice_for_document(self, document_id: int) -> int | None:
+        row = self.conn.execute(
+            "SELECT id FROM invoices WHERE document_id = ? ORDER BY id LIMIT 1", (document_id,)
+        ).fetchone()
+        return None if row is None else int(row[0])
+
+    # ------------------------------------------------------------------ review
+
+    def invoice_rows(self) -> list[sqlite3.Row]:
+        """Register view: one row per invoice with file name and error count."""
+        return self.conn.execute(
+            """SELECT i.*, d.file_name,
+                   (SELECT COUNT(*) FROM validation_issues v
+                     WHERE v.invoice_id = i.id AND v.severity = 'error') AS n_errors,
+                   (SELECT MIN(confidence) FROM field_values f
+                     WHERE f.invoice_id = i.id) AS min_confidence
+               FROM invoices i LEFT JOIN documents d ON d.id = i.document_id
+               ORDER BY i.id"""
+        ).fetchall()
+
+    def invoice_row(self, invoice_id: int) -> sqlite3.Row:
+        row: sqlite3.Row | None = self.conn.execute(
+            "SELECT i.*, d.file_name, d.file_path FROM invoices i "
+            "LEFT JOIN documents d ON d.id = i.document_id WHERE i.id = ?",
+            (invoice_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"invoice {invoice_id} not found")
+        return row
+
+    def get_evidence(self, invoice_id: int) -> dict[str, FieldEvidence]:
+        out = {}
+        for r in self.conn.execute(
+            "SELECT * FROM field_values WHERE invoice_id = ?", (invoice_id,)
+        ):
+            out[r["field"]] = FieldEvidence(
+                field=r["field"],
+                confidence=r["confidence"],
+                source=FieldSource(r["source"]),
+                ocr_confidence=r["ocr_confidence"],
+                regex_agrees=None if r["regex_agrees"] is None else bool(r["regex_agrees"]),
+                validation_ok=None if r["validation_ok"] is None else bool(r["validation_ok"]),
+                notes=json.loads(r["notes"]) if r["notes"] else [],
+            )
+        return out
+
+    def get_issues(self, invoice_id: int) -> list[ValidationIssue]:
+        return [
+            ValidationIssue(
+                code=r["code"],
+                message=r["message"],
+                severity=Severity(r["severity"]),
+                field=r["field"],
+                line_no=r["line_no"],
+            )
+            for r in self.conn.execute(
+                "SELECT * FROM validation_issues WHERE invoice_id = ? ORDER BY id", (invoice_id,)
+            )
+        ]
+
+    def update_invoice(self, invoice_id: int, invoice: Invoice, status: str) -> None:
+        with self.conn:
+            cur = self.conn.execute(
+                """UPDATE invoices SET supplier_name = ?, supplier_gstin = ?, buyer_gstin = ?,
+                       invoice_number = ?, invoice_date = ?, place_of_supply = ?,
+                       taxable_paise = ?, cgst_paise = ?, sgst_paise = ?, igst_paise = ?,
+                       cess_paise = ?, total_paise = ?, status = ?,
+                       updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                   WHERE id = ?""",
+                (
+                    invoice.supplier_name,
+                    invoice.supplier_gstin,
+                    invoice.buyer_gstin,
+                    invoice.invoice_number,
+                    _d(invoice.invoice_date),
+                    invoice.place_of_supply,
+                    _p(invoice.taxable_value),
+                    _p(invoice.cgst),
+                    _p(invoice.sgst),
+                    _p(invoice.igst),
+                    _p(invoice.cess),
+                    _p(invoice.total),
+                    status,
+                    invoice_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"invoice {invoice_id} not found")
+            self.conn.execute("DELETE FROM line_items WHERE invoice_id = ?", (invoice_id,))
+            self._insert_lines(invoice_id, invoice.line_items)
+
+    def delete_invoice(self, invoice_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM invoices WHERE id = ?", (invoice_id,))
+
+    # ------------------------------------------------------------------ corrections
+
+    def add_field_correction(
+        self, invoice_id: int, field: str, predicted: str | None, corrected: str | None
+    ) -> int:
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO corrections (kind, invoice_id, field, predicted_value, "
+                "corrected_value) VALUES ('field', ?, ?, ?, ?)",
+                (invoice_id, field, predicted, corrected),
+            )
+        return int(cur.lastrowid)  # type: ignore[arg-type]
+
+    def add_match_correction(
+        self,
+        invoice_id: int,
+        gstr2b_invoice_id: int,
+        predicted_match: bool,
+        corrected_match: bool,
+        features: dict[str, float],
+    ) -> int:
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO corrections (kind, invoice_id, gstr2b_invoice_id, predicted_match, "
+                "corrected_match, features_json) VALUES ('match', ?, ?, ?, ?, ?)",
+                (
+                    invoice_id,
+                    gstr2b_invoice_id,
+                    int(predicted_match),
+                    int(corrected_match),
+                    json.dumps(features),
+                ),
+            )
+        return int(cur.lastrowid)  # type: ignore[arg-type]
+
+    def match_decisions(self) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
+        """Latest human decision per pair: (confirmed pairs, rejected pairs)."""
+        confirmed: set[tuple[int, int]] = set()
+        rejected: set[tuple[int, int]] = set()
+        for r in self.conn.execute(
+            "SELECT invoice_id, gstr2b_invoice_id, corrected_match FROM corrections "
+            "WHERE kind = 'match' AND invoice_id IS NOT NULL "
+            "AND gstr2b_invoice_id IS NOT NULL ORDER BY id"
+        ):
+            pair = (int(r[0]), int(r[1]))
+            confirmed.discard(pair)
+            rejected.discard(pair)
+            (confirmed if r[2] else rejected).add(pair)
+        return confirmed, rejected
+
+    # ------------------------------------------------------------------ matches
+
+    def save_matches(self, run_id: int, results: list[MatchResult]) -> None:
+        """Results use string keys holding invoice / GSTR-2B row ids."""
+        with self.conn:
+            for m in results:
+                cur = self.conn.execute(
+                    "INSERT INTO matches (run_id, invoice_id, gstr2b_invoice_id, status, stage, "
+                    "score, itc_at_risk_paise, decided_by, duplicate_of_invoice_id, note) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        run_id,
+                        None if m.book_key is None else int(m.book_key),
+                        None if m.gstr2b_key is None else int(m.gstr2b_key),
+                        m.status.value,
+                        None if m.stage is None else m.stage.value,
+                        m.score,
+                        money_to_paise(m.itc_at_risk),
+                        "human" if m.stage is MatchStage.HUMAN else "system",
+                        None if m.duplicate_of is None else int(m.duplicate_of),
+                        m.note,
+                    ),
+                )
+                match_id = cur.lastrowid
+                self.conn.executemany(
+                    "INSERT INTO match_diffs (match_id, field, book_value, gstr2b_value) "
+                    "VALUES (?, ?, ?, ?)",
+                    [(match_id, f, a, b) for f, (a, b) in m.differences.items()],
+                )
+
+    def latest_run_id(self, kind: str) -> int | None:
+        row = self.conn.execute(
+            "SELECT id FROM runs WHERE kind = ? AND finished_at IS NOT NULL "
+            "ORDER BY id DESC LIMIT 1",
+            (kind,),
+        ).fetchone()
+        return None if row is None else int(row[0])
+
+    def get_matches(self, run_id: int) -> list[MatchResult]:
+        out = []
+        for r in self.conn.execute(
+            "SELECT * FROM matches WHERE run_id = ? ORDER BY id", (run_id,)
+        ).fetchall():
+            diffs = {
+                d["field"]: (d["book_value"], d["gstr2b_value"])
+                for d in self.conn.execute(
+                    "SELECT * FROM match_diffs WHERE match_id = ? ORDER BY id", (r["id"],)
+                )
+            }
+            out.append(
+                MatchResult(
+                    status=MatchStatus(r["status"]),
+                    book_key=None if r["invoice_id"] is None else str(r["invoice_id"]),
+                    gstr2b_key=None
+                    if r["gstr2b_invoice_id"] is None
+                    else str(r["gstr2b_invoice_id"]),
+                    stage=None if r["stage"] is None else MatchStage(r["stage"]),
+                    score=r["score"],
+                    differing_fields=list(diffs),
+                    differences=diffs,
+                    itc_at_risk=paise_to_money(r["itc_at_risk_paise"]),
+                    duplicate_of=None
+                    if r["duplicate_of_invoice_id"] is None
+                    else str(r["duplicate_of_invoice_id"]),
+                    note=r["note"],
+                )
+            )
+        return out
 
     def count(self, table: str) -> int:
         allowed = {

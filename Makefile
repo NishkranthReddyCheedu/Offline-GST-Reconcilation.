@@ -7,7 +7,7 @@ BIN    := $(VENV)/bin
 PY     := $(BIN)/python
 
 .DEFAULT_GOAL := help
-.PHONY: help setup system-deps venv install model db matcher lock lint format \
+.PHONY: help setup system-deps venv install model db matcher app retrain lock lint format \
         test test-all offline-test coverage clean
 
 help:  ## Show this help
@@ -39,6 +39,12 @@ db: install  ## Create the SQLite database
 
 matcher: install  ## Train the GSTR-2B pair classifier on synthetic data (seconds, offline)
 	$(BIN)/gst-recon train-matcher
+
+app: install  ## Start the review UI on http://localhost:8501
+	$(BIN)/gst-recon app
+
+retrain: install  ## Learn from review corrections (matcher + field-correction export)
+	$(BIN)/gst-recon retrain
 
 lock: venv  ## Regenerate requirements.lock from the exact pins in pyproject.toml
 	$(PY) scripts/lock.py

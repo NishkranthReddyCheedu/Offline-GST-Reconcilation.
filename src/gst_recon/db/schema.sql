@@ -1,4 +1,4 @@
--- SQLite schema, version 1.
+-- SQLite schema, version 2 (v1 -> v2 migration in connection.py).
 -- Money is stored as INTEGER paise; dates as ISO-8601 TEXT (YYYY-MM-DD).
 -- Applied by gst_recon.db.connection.init_db(); version tracked in PRAGMA user_version.
 
@@ -164,6 +164,8 @@ CREATE TABLE IF NOT EXISTS matches (
     score           REAL,
     itc_at_risk_paise INTEGER NOT NULL DEFAULT 0,
     decided_by      TEXT NOT NULL DEFAULT 'system' CHECK (decided_by IN ('system', 'human')),
+    duplicate_of_invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+    note            TEXT,
     CHECK (invoice_id IS NOT NULL OR gstr2b_invoice_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS ix_matches_run ON matches(run_id);
