@@ -8,7 +8,7 @@ Turns a small business's purchase invoices (PDFs, scans, phone photos) into a cl
 purchase register, reconciles it against GSTR-2B, and flags input tax credit (ITC) at
 risk. Everything runs on a CPU-only laptop. No data leaves the machine.
 
-> **Status:** Phase 0 (scaffold) done. The full README (problem statement, demo, results)
+> **Status:** Phases 0-1 done (scaffold, synthetic data). The full README (problem statement, demo, results)
 > comes in Phase 8. Every metric stays **[PLACEHOLDER]** until the benchmark produces it.
 
 ## How it works
@@ -68,7 +68,13 @@ These are kept in `configs/default.yaml`, tagged `VERIFY`:
 - **Rule 88D / DRC-01C trigger:** ₹25 lakh **and** 20% (as understood from
   Notification 38/2023-CT); reply window of 7 days.
 - **GST rate slabs:** historic and current rates are accepted (rates changed in September 2025).
-- **GSTR-2B JSON field names:** to be listed in Phase 1.
+- **GSTR-2B JSON field names.** The generator and parser use the B2B structure
+  `data.docdata.b2b[].{ctin, trdnm, inv[].{inum, dt, val, pos, rev, itcavl, items[].{rt, txval, igst, cgst, sgst, cess}}}`,
+  with `rtnprd` in MMYYYY and dates in DD-MM-YYYY.
+  - **Unconfirmed:** `version`, `chksum`, `gendt`, `supfildt`, `supprd`, `typ`, `rsn`, `srctyp`,
+    `diffprcnt`, `irn`, `irngendate`. They are generated as placeholders and the parser does not rely on them.
+  - **Omitted:** the `itcsumm` section.
+- **HSN codes and GST rates in the synthetic catalogue** are illustrative, not a tax reference.
 - **Tally XML:** verify by importing into TallyPrime (Phase 7).
 
 ## Disclaimer

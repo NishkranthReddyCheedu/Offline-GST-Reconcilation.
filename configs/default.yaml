@@ -118,6 +118,7 @@ synthetic:
   n_invoices: 200
   output_dir: data/synthetic
   buyer_state_code: "29"     # state of the (fictional) buying business
+  return_period: "072024"    # MMYYYY; invoice dates fall in this month
   n_suppliers: 40
   layouts: {classic: 0.2, modern: 0.2, compact: 0.2, letterhead: 0.2, multipage: 0.2}
   # Fraction of invoices rendered as each capture type.

@@ -7,6 +7,7 @@ reach the network.
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import shutil
@@ -76,6 +77,38 @@ def db_init(ctx: typer.Context) -> None:
     finally:
         conn.close()
     typer.echo(f"Database ready at {db_path} (schema v{version_})")
+
+
+@app.command()
+def synth(
+    ctx: typer.Context,
+    n: Annotated[int | None, typer.Option(help="Number of book documents.")] = None,
+    seed: Annotated[int | None, typer.Option(help="Random seed.")] = None,
+    out: Annotated[Path | None, typer.Option(help="Output directory.")] = None,
+) -> None:
+    """Generate the synthetic invoices + GSTR-2B dataset with planted mismatches."""
+    from gst_recon.synthetic.generate import generate_dataset
+
+    settings = _settings(ctx)
+    overrides: dict[str, int] = {}
+    if n is not None:
+        overrides["n_invoices"] = n
+    if seed is not None:
+        overrides["seed"] = seed
+    if overrides:
+        settings = settings.model_copy(
+            update={"synthetic": settings.synthetic.model_copy(update=overrides)}
+        )
+    manifest = generate_dataset(settings, out_dir=out)
+    typer.echo(
+        json.dumps(
+            {
+                k: manifest[k]
+                for k in ("n_documents", "n_gstr2b_rows", "captures", "layouts", "planted")
+            },
+            indent=2,
+        )
+    )
 
 
 def _total_ram_gb() -> float | None:

@@ -158,6 +158,7 @@ class SyntheticConfig(_Strict):
     n_invoices: int = Field(ge=1)
     output_dir: Path
     buyer_state_code: str = Field(pattern=r"^\d{2}$")
+    return_period: str = Field(pattern=r"^(0[1-9]|1[0-2])\d{4}$")  # MMYYYY
     n_suppliers: int = Field(ge=1)
     layouts: dict[str, float]
     capture_mix: dict[Literal["digital_pdf", "scanned_pdf", "phone_photo"], float]
