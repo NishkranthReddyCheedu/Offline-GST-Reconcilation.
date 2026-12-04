@@ -111,6 +111,39 @@ def synth(
     )
 
 
+@app.command()
+def ocr(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="PDF or image.")],
+) -> None:
+    """Run ingest + OCR on one file and print the reading-order text."""
+    from gst_recon.ingest.loader import ingest_file
+    from gst_recon.ocr import get_engine
+    from gst_recon.ocr.layout import document_text
+
+    settings = _settings(ctx)
+    doc = ingest_file(file, settings, get_engine(settings.ocr))
+    for page in doc.pages:
+        steps = ", ".join(page.preprocess.steps) if page.preprocess else "text layer"
+        typer.echo(f"# page {page.text.page_no}: {page.text.source.value} ({steps})")
+    typer.echo(document_text(doc.page_texts))
+    typer.echo(f"# {doc.seconds:.2f}s", err=True)
+
+
+@app.command("ocr-check")
+def ocr_check(
+    ctx: typer.Context,
+    dataset: Annotated[Path | None, typer.Option(help="Synthetic dataset directory.")] = None,
+    per_capture: Annotated[int | None, typer.Option(help="Documents per capture type.")] = None,
+) -> None:
+    """OCR quality on the synthetic set: key-field recall, confidence, speed."""
+    from gst_recon.eval.ocr_quality import run_ocr_check
+
+    settings = _settings(ctx)
+    ds = dataset or settings.resolve(settings.synthetic.output_dir)
+    typer.echo(json.dumps(run_ocr_check(settings, ds, per_capture=per_capture), indent=2))
+
+
 def _total_ram_gb() -> float | None:
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024**3

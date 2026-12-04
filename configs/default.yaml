@@ -26,14 +26,14 @@ logging:
   level: INFO
 
 ingest:
-  pdf_render_dpi: 300
+  pdf_render_dpi: 200        # 200 vs 300 dpi: same field recall, ~30% faster (Phase 2 check)
   # A PDF page whose text layer has at least this many non-space characters is
   # treated as a digital PDF and OCR is skipped for that page.
   min_text_layer_chars: 40
   max_image_side_px: 3500
   deskew: true
-  correct_rotation: true
-  binarize: true
+  correct_rotation: true     # Tesseract OSD, only when the first OCR pass looks wrong
+  binarize: false            # adaptive binarisation turned scan speckle into junk words (conf 89 -> 41)
   denoise: true
 
 ocr:
@@ -41,7 +41,7 @@ ocr:
   tesseract:
     lang: eng
     oem: 1                   # LSTM engine
-    psm: 6                   # assume a uniform block of text
+    psm: 3                   # automatic page segmentation; best recall on the synthetic set
   rapidocr: {}
   # Words below this OCR confidence (0-100) count as low-confidence evidence.
   low_word_confidence: 60

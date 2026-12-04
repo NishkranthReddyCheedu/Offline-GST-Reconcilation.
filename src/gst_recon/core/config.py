@@ -54,7 +54,7 @@ class IngestConfig(_Strict):
 class TesseractConfig(_Strict):
     lang: str = "eng"
     oem: int = Field(default=1, ge=0, le=3)
-    psm: int = Field(default=6, ge=0, le=13)
+    psm: int = Field(default=3, ge=0, le=13)
 
 
 class OcrConfig(_Strict):

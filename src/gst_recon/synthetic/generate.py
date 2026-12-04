@@ -53,7 +53,7 @@ class DocRecord:
     capture: str
     layout: str
     pages: int
-    degrade: dict[str, Any] | None
+    degrade: list[dict[str, Any]] | None  # per page
 
 
 def _weighted(rng: random.Random, weights: dict[str, float]) -> str:
@@ -178,7 +178,7 @@ def _render_doc(
     noise = settings.synthetic.noise
     pdf_tmp = tmp / f"{si.doc_id}.pdf"
     n_pages = render_pdf(si, pdf_tmp)
-    params: DegradeParams | None = None
+    page_params: list[DegradeParams] = []  # one entry per degraded page
     if capture == "digital_pdf":
         dest = out_dir / "invoices" / f"{si.doc_id}.pdf"
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -189,11 +189,13 @@ def _render_doc(
         for page in pages:
             img, params = scan(page, np_rng, noise)
             degraded.append(img)
+            page_params.append(params)
         dest = out_dir / "invoices" / f"{si.doc_id}.pdf"
         save_image_pdf(degraded, dest, RENDER_DPI)
     else:
         page = render_pdf_pages(pdf_tmp, RENDER_DPI)[0]
         img, params = phone_photo(page, np_rng, noise)
+        page_params.append(params)
         dest = out_dir / "invoices" / f"{si.doc_id}.jpg"
         save_jpeg(img, dest, params.jpeg_quality)
     return DocRecord(
@@ -202,7 +204,7 @@ def _render_doc(
         capture,
         si.layout,
         n_pages,
-        asdict(params) if params else None,
+        [asdict(p) for p in page_params] or None,
     )
 
 

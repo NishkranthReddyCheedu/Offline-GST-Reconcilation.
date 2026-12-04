@@ -138,14 +138,17 @@ def test_generate_dataset_on_disk(settings, tmp_path):
         assert f.is_file()
         if d["capture"] == "phone_photo":
             assert f.suffix == ".jpg"
+            assert len(d["degrade"]) == 1
+            continue
+        pdf = pdfium.PdfDocument(str(f))
+        text = pdf[0].get_textpage().get_text_range()
+        pdf.close()
+        if d["capture"] == "digital_pdf":
+            assert d["invoice"]["invoice_number"] in text
+            assert d["degrade"] is None
         else:
-            pdf = pdfium.PdfDocument(str(f))
-            text = pdf[0].get_textpage().get_text_range()
-            pdf.close()
-            if d["capture"] == "digital_pdf":
-                assert d["invoice"]["invoice_number"] in text
-            else:
-                assert text.strip() == ""  # scans have no text layer
+            assert text.strip() == ""  # scans have no text layer
+            assert len(d["degrade"]) == d["pages"]  # params recorded for every page
     portal = json.loads((out / "gstr2b.json").read_text())
     b2b = portal["data"]["docdata"]["b2b"]
     assert all({"ctin", "inv"} <= set(s_) for s_ in b2b)
