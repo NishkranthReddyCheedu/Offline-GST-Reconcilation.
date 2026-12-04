@@ -16,6 +16,12 @@ paths:
   output_dir: data/output
   log_file: data/logs/gst_recon.log
 
+business:
+  # Your own GSTIN (the buyer on purchase invoices). Used to tell supplier and
+  # buyer GSTINs apart and to check GSTR-2B files belong to you. Optional.
+  gstin: null
+  name: null
+
 privacy:
   # Install a socket guard in CLI runs that raises on any non-loopback
   # connection or DNS lookup. The Streamlit app always allows loopback (it
@@ -48,6 +54,10 @@ ocr:
 
 llm:
   backend: llama_cpp         # llama_cpp | none (regex-only ablation)
+  # always: the model reads every invoice and code cross-checks it.
+  # fallback: the model runs only when the regex/table result fails a check
+  #           (much faster on a CPU; see the benchmark for the trade-off).
+  mode: always
   # Model is downloaded once by `make setup` and verified by SHA-256.
   repo_id: unsloth/Qwen3-1.7B-GGUF
   revision: d7f544eead698dbd1f15126ef60b45a1e1933222
@@ -60,6 +70,7 @@ llm:
   max_tokens: 1200
   disable_thinking: true     # Qwen3: append /no_think so the model answers directly
   few_shot_examples: 0
+  max_line_items: 40         # cap on line items the model may emit (bounds decode time)
 
 extract:
   # Weights for combining evidence into a per-field confidence in [0, 1].

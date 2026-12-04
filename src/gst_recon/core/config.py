@@ -33,6 +33,11 @@ class PathsConfig(_Strict):
     log_file: Path
 
 
+class BusinessConfig(_Strict):
+    gstin: str | None = Field(default=None, pattern=r"^[0-9A-Z]{15}$")
+    name: str | None = None
+
+
 class PrivacyConfig(_Strict):
     block_network: bool = True
 
@@ -66,6 +71,7 @@ class OcrConfig(_Strict):
 
 class LlmConfig(_Strict):
     backend: Literal["llama_cpp", "none"]
+    mode: Literal["always", "fallback"] = "always"
     repo_id: str
     revision: str
     filename: str
@@ -77,6 +83,7 @@ class LlmConfig(_Strict):
     max_tokens: int = Field(ge=64)
     disable_thinking: bool
     few_shot_examples: int = Field(ge=0)
+    max_line_items: int = Field(default=40, ge=1, le=200)
 
 
 class ConfidenceWeights(_Strict):
@@ -89,6 +96,8 @@ class ConfidenceWeights(_Strict):
         total = self.ocr + self.agreement + self.validation
         if abs(total - 1.0) > 1e-6:
             raise ValueError(f"confidence weights must sum to 1.0, got {total}")
+        if self.ocr + self.agreement <= 0:
+            raise ValueError("ocr + agreement weights must be positive")
         return self
 
 
@@ -198,6 +207,7 @@ class ExportConfig(_Strict):
 
 class Settings(_Strict):
     paths: PathsConfig
+    business: BusinessConfig = Field(default_factory=BusinessConfig)
     privacy: PrivacyConfig
     logging: LoggingConfig
     ingest: IngestConfig

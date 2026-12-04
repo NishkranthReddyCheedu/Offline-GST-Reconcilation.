@@ -10,6 +10,7 @@ dependencies = [
   "numpy==2.5.5",
   "opencv-python-headless==5.1.0.95",
   "pillow==13.0.0",
+  "llama-cpp-python==0.3.38",
   "pdfplumber==0.11.11",
   "pydantic==2.14.4",
   "pypdfium2==5.15.2",
@@ -52,6 +53,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S108"]  # asserts and tmp paths are fine in tests
 "scripts/lock.py" = ["S603"]   # dev-only: runs pip with fixed arguments
+"src/gst_recon/extract/prompts.py" = ["E501"]  # prompt text: line breaks change model input
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

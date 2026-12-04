@@ -63,6 +63,7 @@ def test_env_var_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         {"match": {"date_tolerance_dayz": 3}},  # typo -> unknown key
         {"ocr": {"engine": "magic"}},
         {"extract": {"confidence_weights": {"ocr": 0.5, "agreement": 0.5, "validation": 0.5}}},
+        {"extract": {"confidence_weights": {"ocr": 0, "agreement": 0, "validation": 1}}},
         {"review": {"match_uncertain_band": [0.8, 0.2]}},
         {"synthetic": {"mismatch_rates": {"a": 0.7, "b": 0.6}}},
         {"synthetic": {"layouts": {"classic": -1}}},  # negative weight

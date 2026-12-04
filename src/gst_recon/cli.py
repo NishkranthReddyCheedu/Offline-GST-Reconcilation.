@@ -144,6 +144,52 @@ def ocr_check(
     typer.echo(json.dumps(run_ocr_check(settings, ds, per_capture=per_capture), indent=2))
 
 
+@app.command()
+def extract(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Argument(exists=True, dir_okay=False, help="PDF or image.")],
+    no_llm: Annotated[bool, typer.Option("--no-llm", help="Regex only (no model).")] = False,
+) -> None:
+    """Extract invoice fields (with per-field confidence) from one file as JSON."""
+    from gst_recon.extract.llm import get_llm
+    from gst_recon.extract.pipeline import extract_document
+    from gst_recon.ingest.loader import ingest_file
+    from gst_recon.ocr import get_engine
+
+    settings = _settings(ctx)
+    doc = ingest_file(file, settings, get_engine(settings.ocr))
+    llm = None if no_llm else get_llm(settings)
+    result = extract_document(doc, settings, llm)
+    typer.echo(result.model_dump_json(indent=2))
+
+
+@app.command("eval-extract")
+def eval_extract(
+    ctx: typer.Context,
+    dataset: Annotated[Path | None, typer.Option(help="Synthetic dataset directory.")] = None,
+    per_capture: Annotated[int | None, typer.Option(help="Documents per capture type.")] = None,
+    limit: Annotated[int | None, typer.Option(help="Maximum documents.")] = None,
+    no_llm: Annotated[bool, typer.Option("--no-llm", help="Skip the model.")] = False,
+) -> None:
+    """Field-level extraction accuracy on the synthetic set (with ablations)."""
+    from gst_recon.eval.extraction import run_extraction_benchmark, select_truths
+    from gst_recon.extract.llm import get_llm
+
+    settings = _settings(ctx)
+    ds = dataset or settings.resolve(settings.synthetic.output_dir)
+    manifest = json.loads((ds / "manifest.json").read_text())
+    settings = settings.model_copy(
+        update={
+            "business": settings.business.model_copy(
+                update={"gstin": settings.business.gstin or manifest["buyer_gstin"]}
+            )
+        }
+    )
+    truths = select_truths(ds, limit=limit, per_capture=per_capture)
+    bench = run_extraction_benchmark(settings, ds, None if no_llm else get_llm(settings), truths)
+    typer.echo(json.dumps({**bench.summary(), "errors": bench.errors[:30]}, indent=2))
+
+
 def _total_ram_gb() -> float | None:
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024**3
