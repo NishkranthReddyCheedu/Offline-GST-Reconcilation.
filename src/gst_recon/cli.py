@@ -440,6 +440,65 @@ def eval_match(
     typer.echo(json.dumps(out, indent=2))
 
 
+@app.command()
+def benchmark(
+    ctx: typer.Context,
+    dataset: Annotated[Path | None, typer.Option(help="Synthetic dataset directory.")] = None,
+    out: Annotated[Path, typer.Option(help="Report directory.")] = Path("reports"),
+    per_capture: Annotated[
+        int, typer.Option(help="Documents per capture type for the extraction ablation.")
+    ] = 8,
+    e2e_mode: Annotated[
+        str, typer.Option(help="llm.mode for the end-to-end run: always | fallback.")
+    ] = "fallback",
+    skip_e2e: Annotated[bool, typer.Option(help="Skip the end-to-end run.")] = False,
+    e2e_limit: Annotated[
+        int | None, typer.Option(help="Only the first N documents (no matching score).")
+    ] = None,
+) -> None:
+    """Full benchmark: extraction ablation, end-to-end run, matching ablations.
+    Writes reports/benchmark.md, CSVs and results.json."""
+    from gst_recon.eval.endtoend import run_end_to_end
+    from gst_recon.eval.extraction import run_extraction_benchmark, select_truths
+    from gst_recon.eval.matching import run_matching_benchmark, run_noisy_pairing_benchmark
+    from gst_recon.eval.report import hardware, now, write_report
+    from gst_recon.extract.llm import get_llm
+    from gst_recon.match.train import train_pair_classifier
+
+    settings = _settings(ctx)
+    ds = dataset or settings.resolve(settings.synthetic.output_dir)
+    manifest = json.loads((ds / "manifest.json").read_text())
+    settings = settings.model_copy(
+        update={
+            "business": settings.business.model_copy(
+                update={"gstin": settings.business.gstin or manifest["buyer_gstin"]}
+            )
+        }
+    )
+    clf = _load_classifier(settings) or train_pair_classifier(settings)
+    llm = get_llm(settings) if settings.model_path.is_file() else None
+    results: dict[str, object] = {
+        "generated": now(),
+        "hardware": hardware(),
+        "dataset": {"path": str(ds), "n_documents": len(list((ds / "truth").glob("*.json")))},
+        "end_to_end_mode": e2e_mode,
+    }
+    if llm is not None and per_capture > 0:
+        truths = select_truths(ds, per_capture=per_capture)
+        results["extraction_sample"] = run_extraction_benchmark(settings, ds, llm, truths).summary()
+    if not skip_e2e:
+        e2e_settings = settings.model_copy(
+            update={"llm": settings.llm.model_copy(update={"mode": e2e_mode})}
+        )
+        results["end_to_end"] = run_end_to_end(e2e_settings, ds, llm, clf, e2e_limit)
+    results["matching_truth"] = run_matching_benchmark(settings, ds, clf)
+    results["matching_noisy"] = run_noisy_pairing_benchmark(settings, ds, clf)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "results.json").write_text(json.dumps(results, indent=2, default=str))
+    path = write_report(out, results, settings)
+    typer.echo(f"wrote {path}")
+
+
 def _total_ram_gb() -> float | None:
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024**3

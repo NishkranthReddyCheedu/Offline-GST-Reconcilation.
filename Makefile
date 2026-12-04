@@ -7,7 +7,7 @@ BIN    := $(VENV)/bin
 PY     := $(BIN)/python
 
 .DEFAULT_GOAL := help
-.PHONY: help setup system-deps venv install model db matcher app retrain lock lint format \
+.PHONY: help setup system-deps venv install model db matcher app retrain benchmark lock lint format \
         test test-all offline-test coverage clean
 
 help:  ## Show this help
@@ -45,6 +45,9 @@ app: install  ## Start the review UI on http://localhost:8501
 
 retrain: install  ## Learn from review corrections (matcher + field-correction export)
 	$(BIN)/gst-recon retrain
+
+benchmark: install  ## Full benchmark on the synthetic set -> reports/ (about 80 min on 1 core)
+	$(BIN)/gst-recon benchmark --out reports
 
 lock: venv  ## Regenerate requirements.lock from the exact pins in pyproject.toml
 	$(PY) scripts/lock.py
